@@ -53,22 +53,6 @@ tasks:
   # SDK tasks (top-level, user-facing)
   # ---------------------------------------------------------------------------
 
-  deps:cicd:iodc-token-generation:
-    desc: Get Fulcio OIDC token for CICD
-    requires:
-      vars: [CLIENT_ID]
-    cmds:
-      - |
-        OIDC_TOKEN=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-           "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sigstore" | jq -r '.value')
-
-        CLIENT_ID="{{.CLIENT_ID}}"
-        PROVIDER_URL="https://token.actions.githubusercontent.com"
-
-        echo "OIDC_PROVIDER_URL=${PROVIDER_URL}"
-        echo "CLIENT_ID=${CLIENT_ID}"
-        echo "OIDC_TOKEN=${OIDC_TOKEN}"
-
   proto:export:
     desc: Export the pinned Directory protos (and deps) from the BSR into proto/
     run: once
@@ -156,6 +140,17 @@ tasks:
         export DIRECTORY_RUNTIME_ADDRESS="localhost:{{ .RUNTIME_API_HOSTPORT }}"
         export RUNTIME_E2E_WORKLOAD_NAME="sdk-runtime-e2e"
         export DIRECTORY_CLIENT_SERVER_ADDRESS="${DIRECTORY_CLIENT_SERVER_ADDRESS:-localhost:{{ .API_HOSTPORT }}}"
+
+        # Compile first: GitHub OIDC tokens live ~5 minutes, so mint one
+        # only after the slow build, right before the tests use it.
+        cargo test --no-run
+        cargo build --example example
+
+        if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+          export OIDC_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sigstore" | jq -r '.value')
+          export OIDC_PROVIDER_URL="https://token.actions.githubusercontent.com"
+        fi
 
         cargo test -- --include-ignored --test-threads=4
         cargo run --example example

@@ -79,12 +79,6 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Add dependencies for SDKs testing
-        env:
-          CLIENT_ID: "https://github.com/agntcy/dir-sdk-rust/.github/workflows/reusable-test-sdk.yaml@${{ steps.sdk-ref.outputs.ref }}"
-        run: |
-          task deps:cicd:iodc-token-generation >> $GITHUB_ENV
-
       - name: Test Rust SDK
         env:
           DIR_CHART_VERSION: ${{ inputs.dir_chart_version }}
