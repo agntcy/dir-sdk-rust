@@ -5,6 +5,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- x509 mode follows the SPIFFE Workload API: when SPIRE rotates the X.509-SVID or the trust bundle, new connections use the new one, so a long-lived `Client` keeps working without being recreated. `Client::new` waits for the first SVID, retrying while SPIRE has not issued one yet, up to `Config::spiffe_svid_timeout` (`DIRECTORY_CLIENT_SPIFFE_SVID_TIMEOUT`, 30 seconds by default) ([#43](https://github.com/agntcy/dir-sdk-rust/issues/43)).
+- Breaking: `transport::GrpcChannel` now wraps `transport::DirChannel` instead of `tonic::transport::Channel`, and `Config` has the new field `spiffe_svid_timeout`.
+
 ## 1.9.2 (2026-11-27)
 
 ### Added

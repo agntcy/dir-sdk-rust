@@ -10,6 +10,9 @@ mod signing;
 mod spiffe;
 pub mod transport;
 
+#[cfg(all(test, unix))]
+mod x509_rotation_tests;
+
 use tonic::Streaming;
 
 use self::auth::OAuthSessionManager;
