@@ -5,6 +5,10 @@
 
 ## Unreleased
 
+## 1.9.3 (2026-12-15)
+
+This is an SDK-only release. It still targets the Directory v1.9.2 API; there is no Directory v1.9.3, and SDK versions can run ahead of Directory's.
+
 ### Fixed
 
 - x509 mode follows the SPIFFE Workload API: when SPIRE rotates the X.509-SVID or the trust bundle, new connections use the new one, so a long-lived `Client` keeps working without being recreated. `Client::new` waits for the first SVID, retrying while SPIRE has not issued one yet, up to `Config::spiffe_svid_timeout` (`DIRECTORY_CLIENT_SPIFFE_SVID_TIMEOUT`, 30 seconds by default) ([#43](https://github.com/agntcy/dir-sdk-rust/issues/43)).
