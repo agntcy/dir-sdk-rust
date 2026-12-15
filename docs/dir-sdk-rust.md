@@ -63,6 +63,7 @@ serde_json = "1"
 | `DIRECTORY_CLIENT_SERVER_ADDRESS` | Directory server address (`host:port` or URL) | `127.0.0.1:8888` |
 | `DIRECTORY_CLIENT_AUTH_MODE` | Authentication mode: `x509`, `jwt`, `tls`, `oidc`, or empty for insecure | `""` |
 | `DIRECTORY_CLIENT_SPIFFE_SOCKET_PATH` | SPIFFE Workload API socket path (`x509`, `jwt`) | `""` |
+| `DIRECTORY_CLIENT_SPIFFE_SVID_TIMEOUT` | Seconds to wait for the first X.509-SVID (`x509`) | `30` |
 | `DIRECTORY_CLIENT_JWT_AUDIENCE` | JWT audience (`jwt`) | `""` |
 | `DIRECTORY_CLIENT_TLS_CA_FILE` | CA certificate file (`tls`; optional for `oidc`) | `""` |
 | `DIRECTORY_CLIENT_TLS_CERT_FILE` | Client certificate file (`tls`) | `""` |
@@ -136,6 +137,11 @@ let config = Config {
     ..Config::from_env()?
 };
 ```
+
+`Client::new` waits for SPIRE to issue the first X.509-SVID, up to
+`spiffe_svid_timeout` seconds. The client then follows the Workload API's
+updates: when SPIRE rotates the SVID or the trust bundle, new connections use
+the new one, so a long-lived client keeps working.
 
 ### JWT / SPIFFE
 

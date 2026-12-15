@@ -20,12 +20,12 @@ use crate::client::auth::TokenProvider;
 use crate::error::{Error, Result};
 
 #[derive(Clone, PartialEq, prost::Message)]
-struct X509svidRequest {}
+pub(crate) struct X509svidRequest {}
 
 #[derive(Clone, PartialEq, prost::Message)]
-struct X509svidResponse {
+pub(crate) struct X509svidResponse {
     #[prost(message, repeated, tag = "1")]
-    svids: Vec<X509svid>,
+    pub svids: Vec<X509svid>,
 }
 
 /// An X.509-SVID as delivered by the Workload API (all binary fields are DER).
@@ -128,10 +128,10 @@ impl WorkloadClient {
         move |s| Error::Auth(format!("{op}: {s}"))
     }
 
-    /// Fetches the default X.509-SVID (first message of the update stream).
-    pub(crate) async fn fetch_x509_svid(&self) -> Result<X509svid> {
-        let op = "failed to fetch X.509-SVID from SPIRE";
-        let mut stream = self
+    /// Opens the X.509-SVID stream: the current SVIDs, then every update the
+    /// agent sends, such as a rotation.
+    pub(crate) async fn x509_svid_updates(&self) -> Result<tonic::Streaming<X509svidResponse>> {
+        Ok(self
             .grpc()
             .await?
             .server_streaming(
@@ -140,15 +140,8 @@ impl WorkloadClient {
                 tonic_prost::ProstCodec::<X509svidRequest, X509svidResponse>::default(),
             )
             .await
-            .map_err(Self::status(op))?
-            .into_inner();
-        loop {
-            match stream.message().await.map_err(Self::status(op))? {
-                Some(resp) if !resp.svids.is_empty() => return Ok(resp.svids.into_iter().next().expect("non-empty")),
-                Some(_) => continue,
-                None => return Err(Error::Auth(format!("{op}: no SVIDs returned"))),
-            }
-        }
+            .map_err(Self::status(X509_SVID_OP))?
+            .into_inner())
     }
 
     /// Fetches the X.509 bundles keyed by trust domain (concatenated DER).
@@ -196,6 +189,19 @@ impl WorkloadClient {
             .next()
             .map(|s| s.svid)
             .ok_or_else(|| Error::Auth(format!("{op}: no SVIDs returned")))
+    }
+}
+
+const X509_SVID_OP: &str = "failed to fetch X.509-SVID from SPIRE";
+
+/// Reads the next default X.509-SVID from an update stream.
+pub(crate) async fn next_x509_svid(stream: &mut tonic::Streaming<X509svidResponse>) -> Result<X509svid> {
+    loop {
+        match stream.message().await.map_err(WorkloadClient::status(X509_SVID_OP))? {
+            Some(resp) if !resp.svids.is_empty() => return Ok(resp.svids.into_iter().next().expect("non-empty")),
+            Some(_) => continue,
+            None => return Err(Error::Auth(format!("{X509_SVID_OP}: no SVIDs returned"))),
+        }
     }
 }
 

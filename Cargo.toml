@@ -66,3 +66,6 @@ pbjson-build = "0.9"
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 tempfile = "3"
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio-stream = { version = "0.1", features = ["net", "sync"] }

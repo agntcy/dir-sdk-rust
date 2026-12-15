@@ -3,21 +3,78 @@
 
 //! gRPC channel construction for every supported auth mode.
 
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
+use tonic::body::Body;
 use tonic::metadata::MetadataValue;
 use tonic::service::interceptor::InterceptedService;
 use tonic::service::Interceptor;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
-use tonic::{Request, Status};
+use tonic::{Request, Status, Streaming};
+use tower::{Service, ServiceExt};
 
 use super::auth::{OAuthTokenHolder, TokenProvider};
 use super::config::{AuthMode, Config};
-use super::spiffe::{certs_to_pem, der_to_pem, JwtSvidSource, WorkloadClient};
+use super::spiffe::{
+    certs_to_pem, der_to_pem, next_x509_svid, JwtSvidSource, WorkloadClient, X509svid, X509svidResponse,
+};
 use crate::error::{Error, Result};
 
 /// The channel type used by all service clients.
-pub type GrpcChannel = InterceptedService<Channel, AuthInterceptor>;
+pub type GrpcChannel = InterceptedService<DirChannel, AuthInterceptor>;
+
+/// A gRPC channel whose connection settings can change while clients hold it.
+///
+/// In x509 mode it follows the SPIFFE Workload API: when SPIRE rotates the
+/// X.509-SVID or the trust bundle, new connections use the new one. Requests
+/// already in flight finish on the connection they started on.
+#[derive(Clone)]
+pub struct DirChannel {
+    current: Arc<RwLock<Channel>>,
+    _updates: Option<Arc<UpdateTask>>,
+}
+
+/// The task that keeps a [`DirChannel`] current; it stops with the last clone.
+struct UpdateTask(tokio::task::JoinHandle<()>);
+
+impl Drop for UpdateTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl DirChannel {
+    fn fixed(channel: Channel) -> Self {
+        Self {
+            current: Arc::new(RwLock::new(channel)),
+            _updates: None,
+        }
+    }
+
+    fn current(&self) -> Channel {
+        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Service<http::Request<Body>> for DirChannel {
+    type Response = http::Response<Body>;
+    type Error = tonic::transport::Error;
+    type Future = Pin<Box<dyn Future<Output = std::result::Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+        // Readiness belongs to the channel that serves the call, checked in `call`.
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<Body>) -> Self::Future {
+        let channel = self.current();
+        Box::pin(channel.oneshot(request))
+    }
+}
 
 /// Attaches `authorization: Bearer <token>` to outgoing requests when a
 /// token provider is configured.
@@ -88,7 +145,75 @@ fn endpoint(config: &Config, tls: Option<ClientTlsConfig>) -> Result<Endpoint> {
 }
 
 fn finish(ep: Endpoint, auth: AuthInterceptor) -> GrpcChannel {
-    InterceptedService::new(ep.connect_lazy(), auth)
+    InterceptedService::new(DirChannel::fixed(ep.connect_lazy()), auth)
+}
+
+/// A channel that authenticates with `svid` and trusts its bundle.
+fn x509_channel(config: &Config, svid: &X509svid) -> Result<Channel> {
+    let ca = certs_to_pem(&svid.bundle)?;
+    let chain = certs_to_pem(&svid.x509_svid)?;
+    let key = der_to_pem(&svid.x509_svid_key, "PRIVATE KEY");
+    let tls = tls_with_roots(config, Some(ca)).identity(Identity::from_pem(chain, key));
+    Ok(endpoint(config, Some(tls))?.connect_lazy())
+}
+
+/// Opens the X.509-SVID stream and reads the first SVID, retrying until
+/// `timeout`: right after a workload starts, the agent's socket may not be
+/// mounted yet, or SPIRE answers "no identity issued".
+async fn first_x509_svid(
+    socket: &str,
+    timeout: Duration,
+) -> Result<(WorkloadClient, Streaming<X509svidResponse>, X509svid)> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut delay = Duration::from_millis(200);
+    loop {
+        let attempt = async {
+            let client = WorkloadClient::connect(socket).await?;
+            let mut updates = client.x509_svid_updates().await?;
+            let svid = next_x509_svid(&mut updates).await?;
+            Ok::<_, Error>((client, updates, svid))
+        };
+        let error = match tokio::time::timeout_at(deadline, attempt).await {
+            Ok(Ok(first)) => return Ok(first),
+            Ok(Err(e)) => e,
+            Err(_) => Error::Auth("timed out".into()),
+        };
+        if tokio::time::Instant::now() + delay >= deadline {
+            return Err(Error::Auth(format!(
+                "no X.509-SVID from SPIRE within {}s: {error}",
+                timeout.as_secs_f64()
+            )));
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(2));
+    }
+}
+
+/// Replaces the channel with every SVID the agent sends, and reopens the
+/// stream when it ends, for example after the agent restarts.
+async fn follow_x509_svids(
+    config: Config,
+    workload: WorkloadClient,
+    mut updates: Streaming<X509svidResponse>,
+    current: Arc<RwLock<Channel>>,
+) {
+    let mut delay = Duration::from_secs(1);
+    loop {
+        while let Ok(svid) = next_x509_svid(&mut updates).await {
+            if let Ok(channel) = x509_channel(&config, &svid) {
+                *current.write().unwrap_or_else(|e| e.into_inner()) = channel;
+            }
+            delay = Duration::from_secs(1);
+        }
+        loop {
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(30));
+            if let Ok(reopened) = workload.x509_svid_updates().await {
+                updates = reopened;
+                break;
+            }
+        }
+    }
 }
 
 fn spiffe_socket<'a>(config: &'a Config, mode: &str) -> Result<&'a str> {
@@ -139,12 +264,15 @@ pub async fn create_channel(config: &Config, oidc_holder: Option<&OAuthTokenHold
 
         AuthMode::X509 => {
             let socket = spiffe_socket(config, "X.509")?;
-            let svid = WorkloadClient::connect(socket).await?.fetch_x509_svid().await?;
-            let ca = certs_to_pem(&svid.bundle)?;
-            let chain = certs_to_pem(&svid.x509_svid)?;
-            let key = der_to_pem(&svid.x509_svid_key, "PRIVATE KEY");
-            let tls = tls_with_roots(config, Some(ca)).identity(Identity::from_pem(chain, key));
-            Ok(finish(endpoint(config, Some(tls))?, AuthInterceptor::none()))
+            let timeout = Duration::from_secs_f64(config.spiffe_svid_timeout.max(0.0));
+            let (workload, updates, svid) = first_x509_svid(socket, timeout).await?;
+            let current = Arc::new(RwLock::new(x509_channel(config, &svid)?));
+            let task = tokio::spawn(follow_x509_svids(config.clone(), workload, updates, current.clone()));
+            let channel = DirChannel {
+                current,
+                _updates: Some(Arc::new(UpdateTask(task))),
+            };
+            Ok(InterceptedService::new(channel, AuthInterceptor::none()))
         }
 
         AuthMode::Jwt => {

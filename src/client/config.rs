@@ -65,6 +65,9 @@ pub struct Config {
     /// from [`Config::auth_mode`].
     pub server_address: String,
     pub spiffe_endpoint_socket: String,
+    /// Seconds to wait for the first X.509-SVID in x509 mode, for example
+    /// while SPIRE has not yet issued the workload's identity.
+    pub spiffe_svid_timeout: f64,
     pub auth_mode: AuthMode,
     /// Pre-supplied OIDC access token.
     pub auth_token: String,
@@ -90,6 +93,7 @@ impl Config {
     pub const DEFAULT_OIDC_REDIRECT_URI: &'static str = "http://localhost:8484/callback";
     pub const DEFAULT_OIDC_CALLBACK_PORT: u16 = 8484;
     pub const DEFAULT_OIDC_AUTH_TIMEOUT: f64 = 300.0;
+    pub const DEFAULT_SPIFFE_SVID_TIMEOUT: f64 = 30.0;
     pub const DEFAULT_ENV_PREFIX: &'static str = "DIRECTORY_CLIENT_";
 
     fn default_oidc_scopes() -> Vec<String> {
@@ -124,6 +128,11 @@ impl Config {
         Ok(Self {
             server_address: or("SERVER_ADDRESS", Self::DEFAULT_SERVER_ADDRESS),
             spiffe_endpoint_socket: or("SPIFFE_SOCKET_PATH", ""),
+            spiffe_svid_timeout: parse_num(
+                var("SPIFFE_SVID_TIMEOUT"),
+                Self::DEFAULT_SPIFFE_SVID_TIMEOUT,
+                "SPIFFE_SVID_TIMEOUT",
+            )?,
             auth_mode: or("AUTH_MODE", "").parse()?,
             auth_token: or("AUTH_TOKEN", ""),
             jwt_audience: or("JWT_AUDIENCE", ""),
@@ -169,6 +178,7 @@ impl Default for Config {
         Self {
             server_address: Self::DEFAULT_SERVER_ADDRESS.into(),
             spiffe_endpoint_socket: String::new(),
+            spiffe_svid_timeout: Self::DEFAULT_SPIFFE_SVID_TIMEOUT,
             auth_mode: AuthMode::Insecure,
             auth_token: String::new(),
             jwt_audience: String::new(),
