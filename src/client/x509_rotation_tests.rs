@@ -150,7 +150,10 @@ impl IdentityService for Directory {
 async fn start_directory(ca: &CertifiedIssuer<'static, KeyPair>) -> u16 {
     // tonic's TLS server asks rustls for the process-wide provider, and both ring
     // and aws-lc-rs are compiled in. The SDK's client side picks its own.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // The ring provider is deprecated upstream (no PQ support); acceptable for a test server.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
 
     let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
